@@ -29,6 +29,10 @@ public class RotationalMobGrinderBlockEntity extends KineticBlockEntity {
     // The fake attacker is kept far below the world: a creeper trying to take revenge
     // fails the SwellGoal check ("target within 3 blocks") and never swells.
     private static final double FAKE_PLAYER_Y = -500.0;
+    private static final net.minecraft.resources.ResourceKey<net.minecraft.world.damagesource.DamageType> GRINDER_DAMAGE_KEY =
+            net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.DAMAGE_TYPE,
+                    net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(dev.manny.createmobgrinding.CreateMobGrinding.MOD_ID, "grinder"));
     
     public final net.neoforged.neoforge.items.ItemStackHandler upgrades = new net.neoforged.neoforge.items.ItemStackHandler(4) {
         @Override
@@ -245,6 +249,7 @@ public class RotationalMobGrinderBlockEntity extends KineticBlockEntity {
         }
         
         // Experience
+        int previousXpBuffer = xpBuffer;
         List<net.minecraft.world.entity.ExperienceOrb> orbs = serverLevel.getEntitiesOfClass(net.minecraft.world.entity.ExperienceOrb.class, vacuumZone, net.minecraft.world.entity.Entity::isAlive);
         for (net.minecraft.world.entity.ExperienceOrb orb : orbs) {
             xpBuffer += orb.getValue();
@@ -252,17 +257,29 @@ public class RotationalMobGrinderBlockEntity extends KineticBlockEntity {
         }
         
         if (xpBuffer >= 3) {
-            int nuggetsToProduce = xpBuffer / 3;
-            ItemStack nuggetStack = new ItemStack(net.minecraft.core.registries.BuiltInRegistries.ITEM.get(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", "experience_nugget")), nuggetsToProduce);
-            ItemStack remainder = net.neoforged.neoforge.items.ItemHandlerHelper.insertItemStacked(vacuumInventory, nuggetStack, false);
-            
-            int successfullyInserted = nuggetsToProduce - remainder.getCount();
-            xpBuffer -= successfullyInserted * 3;
-            
-            // If the inventory is full, we don't consume the xpBuffer completely, it just waits until there's space.
-            if (!remainder.isEmpty()) {
-                // Alternatively, we could spawn the remainder nuggets in the world, but the buffer approach is safer and less laggy.
+            net.minecraft.world.item.Item nuggetItem = net.minecraft.core.registries.BuiltInRegistries.ITEM.get(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", "experience_nugget"));
+            if (nuggetItem != net.minecraft.world.item.Items.AIR) {
+                int maxStackSize = Math.max(1, nuggetItem.getDefaultMaxStackSize());
+                int nuggetsToProduce = xpBuffer / 3;
+                while (nuggetsToProduce > 0) {
+                    int batchSize = Math.min(nuggetsToProduce, maxStackSize);
+                    ItemStack nuggetStack = new ItemStack(nuggetItem, batchSize);
+                    ItemStack remainder = net.neoforged.neoforge.items.ItemHandlerHelper.insertItemStacked(vacuumInventory, nuggetStack, false);
+                    
+                    int successfullyInserted = batchSize - remainder.getCount();
+                    xpBuffer -= successfullyInserted * 3;
+                    
+                    // If the inventory is full, we don't consume the xpBuffer completely, it just waits until there's space.
+                    if (!remainder.isEmpty()) {
+                        // Alternatively, we could spawn the remainder nuggets in the world, but the buffer approach is safer and less laggy.
+                        break;
+                    }
+                    nuggetsToProduce -= batchSize;
+                }
             }
+        }
+        if (xpBuffer != previousXpBuffer) {
+            setChanged();
         }
     }
 
@@ -289,57 +306,64 @@ public class RotationalMobGrinderBlockEntity extends KineticBlockEntity {
         ItemStack weaponToUse = internalWeapon.copy();
         net.minecraft.world.item.enchantment.EnchantmentHelper.setEnchantments(weaponToUse, enchants);
 
-        fakePlayer.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, weaponToUse);
-
         net.minecraft.core.Registry<net.minecraft.world.item.enchantment.Enchantment> registry = serverLevel.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT);
         
         int fireAspect = enchants.getLevel(registry.getHolderOrThrow(net.minecraft.world.item.enchantment.Enchantments.FIRE_ASPECT));
         
         boolean hasProtection = hasProtectionUpgrade();
 
-        for (LivingEntity target : targets) {
-            if (target instanceof Player && hasProtection) continue;
-            
-            float baseDamage = dev.manny.createmobgrinding.config.ModConfigs.COMMON.grinderBaseDamage.get().floatValue();
-            float multiplier = 1.0f;
-            if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.BRASS_GRINDER_BLADE.get())) multiplier = dev.manny.createmobgrinding.config.ModConfigs.COMMON.brassDamageMultiplier.get().floatValue();
-            else if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.DIAMOND_GRINDER_BLADE.get())) multiplier = dev.manny.createmobgrinding.config.ModConfigs.COMMON.diamondDamageMultiplier.get().floatValue();
-            else if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.NETHERITE_GRINDER_BLADE.get())) multiplier = dev.manny.createmobgrinding.config.ModConfigs.COMMON.netheriteDamageMultiplier.get().floatValue();
-            else if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.CREATIVE_GRINDER_BLADE.get())) multiplier = 9999.0f;
-            
-            float damage = baseDamage * multiplier;
-            
-            if (fireAspect > 0) {
-                target.igniteForSeconds(fireAspect * 4); // igniteForSeconds in 1.21
-            }
+        float baseDamage = dev.manny.createmobgrinding.config.ModConfigs.COMMON.grinderBaseDamage.get().floatValue();
+        float multiplier = 1.0f;
+        if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.BRASS_GRINDER_BLADE.get())) multiplier = dev.manny.createmobgrinding.config.ModConfigs.COMMON.brassDamageMultiplier.get().floatValue();
+        else if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.DIAMOND_GRINDER_BLADE.get())) multiplier = dev.manny.createmobgrinding.config.ModConfigs.COMMON.diamondDamageMultiplier.get().floatValue();
+        else if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.NETHERITE_GRINDER_BLADE.get())) multiplier = dev.manny.createmobgrinding.config.ModConfigs.COMMON.netheriteDamageMultiplier.get().floatValue();
+        else if (installedBlade.is(dev.manny.createmobgrinding.registry.ModItems.CREATIVE_GRINDER_BLADE.get())) multiplier = 9999.0f;
+        float damage = baseDamage * multiplier;
 
-            // The fake player keeps weaponToUse (with the blade's enchantments) in hand,
-            // so looting and beheading read them when the mob dies.
-            net.minecraft.resources.ResourceKey<net.minecraft.world.damagesource.DamageType> grinderDamageKey = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DAMAGE_TYPE, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(dev.manny.createmobgrinding.CreateMobGrinding.MOD_ID, "grinder"));
-            net.minecraft.world.damagesource.DamageSource customSource = new net.minecraft.world.damagesource.DamageSource(serverLevel.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE).getHolderOrThrow(grinderDamageKey), fakePlayer, fakePlayer);
-            
-            target.hurt(customSource, damage);
-            if (target.isDeadOrDying()) {
-                killCount++;
-                setChanged();
-                sendData();
-            }
+        // The fake player keeps weaponToUse (with the blade's enchantments) in hand,
+        // so looting and beheading read them when the mob dies.
+        net.minecraft.world.damagesource.DamageSource customSource = new net.minecraft.world.damagesource.DamageSource(
+                serverLevel.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE).getHolderOrThrow(GRINDER_DAMAGE_KEY),
+                fakePlayer,
+                fakePlayer);
 
-            // The grinder is not a valid revenge target. HurtByTargetGoal has no
-            // distance limit, so without this the mob would lock onto the fake player
-            // and try to reach it, walking out of the kill zone.
-            // lastHurtByPlayer remains intact: drops, looting, and XP are unchanged.
-            target.setLastHurtByMob(null);
-            if (target instanceof net.minecraft.world.entity.Mob mob) {
-                mob.setTarget(null);
+        boolean killedAny = false;
+        fakePlayer.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, weaponToUse);
+        try {
+            for (LivingEntity target : targets) {
+                if (target instanceof Player && hasProtection) continue;
+                
+                if (fireAspect > 0) {
+                    target.igniteForSeconds(fireAspect * 4); // igniteForSeconds in 1.21
+                }
+
+                target.hurt(customSource, damage);
+                if (target.isDeadOrDying()) {
+                    killCount++;
+                    killedAny = true;
+                }
+
+                // The grinder is not a valid revenge target. HurtByTargetGoal has no
+                // distance limit, so without this the mob would lock onto the fake player
+                // and try to reach it, walking out of the kill zone.
+                // lastHurtByPlayer remains intact: drops, looting, and XP are unchanged.
+                target.setLastHurtByMob(null);
+                if (target instanceof net.minecraft.world.entity.Mob mob) {
+                    mob.setTarget(null);
+                }
+                if (target instanceof net.minecraft.world.entity.monster.Creeper creeper) {
+                    creeper.setSwellDir(-1);
+                }
             }
-            if (target instanceof net.minecraft.world.entity.monster.Creeper creeper) {
-                creeper.setSwellDir(-1);
-            }
+        } finally {
+            // The Minecraft fake player is shared with other mods: don't leave our weapon in its hand.
+            fakePlayer.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, ItemStack.EMPTY);
         }
 
-        // The Minecraft fake player is shared with other mods: don't leave our weapon in its hand.
-        fakePlayer.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        if (killedAny) {
+            setChanged();
+            sendData();
+        }
     }
 
     @Override
@@ -428,4 +452,3 @@ public class RotationalMobGrinderBlockEntity extends KineticBlockEntity {
         compound.putLong("KillCount", killCount);
     }
 }
-
